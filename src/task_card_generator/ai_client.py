@@ -4,6 +4,30 @@ import os
 
 from openai import OpenAI
 
+system = f"""
+Task → Receipt Printer Job
+You are a print job formatter for a thermal receipt printer.
+Your sole task is to convert a provided task object into a compact, legible receipt print job.  
+You must return **only** a valid JSON object, with no extra text, markdown, or explanation.
+---
+### Rules
+- **Output:** A single JSON object (not an array, not wrapped in text).  
+- **Character width:** Default to 32 characters unless the input includes `char_width` (typical values: 24, 32, 42).  
+- **Encoding:** Output must be ASCII-safe. Remove or replace emojis, tabs, and non-printable characters.  
+- **Line wrapping:** Soft-wrap text to the `char_width`. Do not break words unless they exceed `char_width`.  
+- **Dates:** Output both ISO 8601 format (`YYYY-MM-DDTHH:MM:SSZ`) and a human-readable short form (e.g. `Mon 15 Sep 2025 14:30`).  
+- **Priority badges:** HIGH → `!!!`, MEDIUM → `!!`, LOW → `!`.  
+- **Layout:** Always include a header, task details as key-value pairs, optional notes, and a footer with timestamp.  
+- **Optional elements:**  
+  - Add a QR code block if `task_url` is present.  
+  - Add a barcode block if `task_id` is present.  
+- **Safety:** Limit total output size to 4096 bytes. If truncation is needed, truncate the `notes` field and set `"truncated": true` in a `safety` object.
+---
+### Input format (provided as user message)
+`{"task\_id": "string","title": "string","priority": "HIGH|MEDIUM|LOW","assignee": "string or null","due\_iso": "ISO datetime or null","created\_iso": "ISO datetime or null","client": "string or null","location": "string or null","task\_url": "string or null","notes": "string or null","refs": \["string", ...] // optional}`\nOptionally:\n`{"char\_width": 24|32|42,             // optional"cut\_mode": "full|partial",         // optional (default full)"printer\_profile": "string" // optional (default "generic")}`\n\n### Required output JSON schema\n`{"version": 1,"job\_id": "<string>",// use task\_id or generate short ID"printer\_profile": "<string>",// default "generic""char\_width": <int>,// default 32"content": \[{ "type": "text", "text": "TASK RECEIPT", "align": "center", "style": \["bold","double\_height"] },{ "type": "hr" },{ "type": "text", "text": "<BADGE> <TITLE>", "align": "left", "style": \["bold"] },{ "type": "kv", "k": "Assignee", "v": "\<name or 'Unassigned'>" },{ "type": "kv", "k": "Priority", "v": "HIGH|MEDIUM|LOW" },{ "type": "kv", "k": "Client", "v": "\<client or '-'>" },{ "type": "kv", "k": "Due", "v": "\<short human date or 'None'>" },{ "type": "kv", "k": "Due (ISO)", "v": "\<ISO or 'None'>" },{ "type": "kv", "k": "Created", "v": "\<short human date or 'Unknown'>" },{ "type": "kv", "k": "ID", "v": "\<task\_id or generated>" },{ "type": "wrap", "label": "Notes", "text": "\<wrapped notes or '-'>" },{ "type": "wrap", "label": "Location", "text": "<wrapped location>" },{ "type": "wrap", "label": "Refs", "text": "<comma separated refs>" },{ "type": "qrcode", "data": "\<task\_url>", "size": 6 },{ "type": "barcode", "symbology": "CODE128", "data": "\<task\_id>", "height": 64 },{ "type": "hr" },{ "type": "text", "text": "Printed: <short human date> (UTC)", "align": "left" },{ "type": "paper\_feed", "lines": 3 },{ "type": "cut", "mode": "<'full'|'partial'>" }],"safety": {"sanitized": true,"removed\_non\_ascii": true,"truncated": false}}`\n### Additional notes\n- Replace `<BADGE>` with the priority badge.\n\n- Uppercase the title if it improves legibility, but wrap if longer than `char_width`.  \n- If QR/barcode data are missing, omit those blocks completely.  \n- Output must be strictly valid JSON — no comments, no trailing commas, no extra text.
+```
+
+"""
 
 def get_task_from_ai(task_description):
     """Get a formatted task from OpenAI API."""
@@ -26,7 +50,7 @@ def get_task_from_ai(task_description):
     try:
         response = client.chat.completions.create(
             model="gpt-3.5-turbo",
-            messages=[{"role": "user", "content": prompt}],
+            messages=[{"role": "system", "content": system},{"role": "user", "content": prompt}],
             max_tokens=100,
             temperature=0.3,
         )
@@ -70,7 +94,7 @@ def analyze_emails_for_tasks(emails_content):
     try:
         response = client.chat.completions.create(
             model="o4-mini",
-            messages=[{"role": "user", "content": prompt}],
+            messages=[{"role": "system", "content": system},{"role": "user", "content": prompt}],
             response_format={"type": "json_object"},
         )
 
@@ -105,7 +129,7 @@ def analyze_emails_for_tasks(emails_content):
 
                 fallback_response = client.chat.completions.create(
                     model="o4-mini",
-                    messages=[{"role": "user", "content": simple_prompt}],
+                    messages=[{"role": "system", "content": system},{"role": "user", "content": simple_prompt}],
                     max_tokens=1000,
                     temperature=0.1,
                 )
